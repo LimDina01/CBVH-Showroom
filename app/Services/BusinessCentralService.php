@@ -308,19 +308,33 @@ class BusinessCentralService
     /**
      * Sync priced FIN jewelry items from BC workflowItems into local catalog_items table.
      */
-    public function syncCatalogItems(int $limit = 300): array
+    public function syncCatalogItems(int $limit = 300, bool $inStockOnly = false, ?string $since = null): array
     {
         $start = microtime(true);
         $synced = 0;
         $batchSize = min(150, $limit);
         $skip = 0;
         $select = 'id,number,description,baseUnitOfMeasure,unitPrice,itemCategoryCode,inventory,assemblyBom,lastDatetimeModified,blocked';
-        $filter = rawurlencode("itemCategoryCode eq 'FIN' and unitPrice gt 0 and blocked eq false");
+
+        $clauses = [
+            "itemCategoryCode eq 'FIN'",
+            'unitPrice gt 0',
+            'blocked eq false',
+        ];
+        if ($inStockOnly) {
+            $clauses[] = 'inventory gt 0';
+        }
+        if ($since !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', trim($since))) {
+            $clauses[] = 'lastDateModified ge ' . trim($since);
+        }
+
+        $filter = rawurlencode(implode(' and ', $clauses));
+        $orderby = rawurlencode('lastDatetimeModified desc');
         $existingModified = CatalogItem::pluck('bc_modified_at', 'item_no')->all();
 
         while ($synced < $limit) {
             $take = min($batchSize, $limit - $synced);
-            $url = "{$this->baseUrl}/workflowItems?\$filter={$filter}&\$select={$select}&\$top={$take}&\$skip={$skip}";
+            $url = "{$this->baseUrl}/workflowItems?\$filter={$filter}&\$orderby={$orderby}&\$select={$select}&\$top={$take}&\$skip={$skip}";
 
             $res = $this->client()->get($url);
             if (!$res->successful()) {

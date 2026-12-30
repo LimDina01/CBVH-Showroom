@@ -8,19 +8,33 @@ use Illuminate\Console\Command;
 class SyncBcCatalog extends Command
 {
     protected $signature = 'bc:sync-catalog
-        {--limit=300 : Maximum priced FIN items to sync}
+        {--limit=300 : Maximum priced FIN items to sync (newest first)}
+        {--in-stock : Only sync items with inventory > 0}
+        {--since= : Only sync items modified on or after YYYY-MM-DD (e.g. 2026-06-01)}
         {--photos : Also pre-download and cache jewelry photos locally}
         {--only-photos : Skip item metadata sync and only pre-cache photos}';
 
-    protected $description = 'Sync priced finished jewelry items (and optionally pre-cache photos) from Business Central';
+    protected $description = 'Sync newest priced finished jewelry items (and optionally pre-cache photos) from Business Central';
 
     public function handle(BusinessCentralService $bc): int
     {
         $limit = max(10, (int) $this->option('limit'));
+        $inStock = (bool) $this->option('in-stock');
+        $since = $this->option('since') ? trim((string) $this->option('since')) : null;
+
+        if ($since !== null && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $since)) {
+            $this->error('Invalid --since format. Use YYYY-MM-DD (e.g. --since=2026-06-01).');
+            return self::FAILURE;
+        }
 
         if (!$this->option('only-photos')) {
-            $this->info("Syncing up to {$limit} priced FIN showroom items from Business Central...");
-            $result = $bc->syncCatalogItems($limit);
+            $flags = array_filter([
+                $inStock ? 'in-stock only' : null,
+                $since ? "since {$since}" : null,
+            ]);
+            $label = empty($flags) ? 'newest priced FIN' : implode(', ', $flags);
+            $this->info("Syncing up to {$limit} showroom items ({$label}) from Business Central...");
+            $result = $bc->syncCatalogItems($limit, $inStock, $since);
             $this->info("Synced {$result['count']} showroom items in {$result['duration']}s.");
         }
 
