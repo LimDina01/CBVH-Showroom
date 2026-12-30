@@ -262,15 +262,21 @@ class BusinessCentralService
 
     /**
      * Pre-download and resize photos for cached catalog items so showroom browsing is instant.
+     * Pass $limit = 0 to sync ALL items currently in catalog_items.
      */
-    public function syncCatalogPhotos(int $limit = 200, ?callable $onProgress = null): array
+    public function syncCatalogPhotos(int $limit = 200, ?callable $onProgress = null, ?int &$totalOut = null): array
     {
-        $items = CatalogItem::where('unit_price', '>', 0)
+        $query = CatalogItem::where('unit_price', '>', 0)
             ->orderByDesc('inventory')
             ->orderByDesc('has_assembly_bom')
-            ->orderBy('item_no')
-            ->limit($limit)
-            ->get(['item_no', 'bc_id']);
+            ->orderBy('item_no');
+
+        if ($limit > 0) {
+            $query->limit($limit);
+        }
+
+        $items = $query->get(['item_no', 'bc_id']);
+        $totalOut = $items->count();
 
         $downloaded = 0;
         $cached = 0;
@@ -293,7 +299,7 @@ class BusinessCentralService
             }
 
             if ($onProgress) {
-                $onProgress($item->item_no);
+                $onProgress($item->item_no, $items->count());
             }
         }
 
