@@ -45,7 +45,7 @@
         <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                 @php
-                    $categories = ['all' => 'All', 'Necklace' => 'Necklaces', 'Ring' => 'Rings', 'Earring' => 'Earrings', 'Pendant' => 'Pendants', 'Bracelet' => 'Bracelets', 'Charm' => 'Charms', 'Other' => 'Other'];
+                    $categories = ['all' => 'All', 'Necklace' => 'Necklaces', 'Chain' => 'Chains', 'Ring' => 'Rings', 'Earring' => 'Earrings', 'Pendant' => 'Pendants', 'Bracelet' => 'Bracelets', 'Charm' => 'Charms', 'Other' => 'Other'];
                 @endphp
                 @foreach($categories as $key => $label)
                     @php

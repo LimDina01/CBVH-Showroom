@@ -50,6 +50,9 @@ class CatalogItem extends Model
         if (str_ends_with($no, 'CH') || str_contains($desc, 'charm') || str_contains($desc, 'cham')) {
             return 'Charm';
         }
+        if (str_ends_with($no, 'CN') || str_contains($desc, 'chain')) {
+            return 'Chain';
+        }
 
         return 'Other';
     }
