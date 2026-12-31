@@ -22,7 +22,7 @@
 
         <div class="flex flex-wrap items-center gap-2">
             @if(!$kiosk)
-                <button type="button" id="sync-catalog-btn" onclick="syncCatalog()"
+                <button type="button" id="sync-catalog-btn" onclick="openSyncModal()"
                         class="px-3.5 py-2 rounded-lg border border-stone-300 bg-white hover:bg-stone-50 text-stone-700 text-xs font-semibold transition">
                     Sync Catalog from BC
                 </button>
@@ -118,7 +118,7 @@
         <div class="bg-white rounded-2xl border border-stone-200 p-12 text-center space-y-3">
             <div class="text-stone-500 text-sm">No showroom pieces match your filter.</div>
             @if(!$kiosk)
-                <button type="button" onclick="syncCatalog()" class="px-4 py-2 rounded-xl bg-stone-900 text-white text-sm font-medium">
+                <button type="button" onclick="openSyncModal()" class="px-4 py-2 rounded-xl bg-stone-900 text-white text-sm font-medium">
                     Sync Catalog from Business Central
                 </button>
             @endif
@@ -264,6 +264,73 @@
 </div>
 @endif
 
+<!-- Sync Catalog Progress Modal -->
+@if(!$kiosk)
+<div id="sync-modal" class="hidden fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4" onclick="if(event.target===this && !syncRunning) closeSyncModal()">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
+        <div class="px-6 py-4 bg-stone-900 text-white flex items-center justify-between">
+            <div>
+                <h2 class="text-base font-semibold">Sync Catalog from Business Central</h2>
+                <p class="text-[11px] text-stone-400">Pulls newest priced FIN items in batches of 100</p>
+            </div>
+            <button type="button" id="sync-close-x" onclick="closeSyncModal()" class="text-stone-400 hover:text-white text-xl leading-none">&times;</button>
+        </div>
+
+        <div class="p-6 space-y-4">
+            <!-- Options (disabled while running) -->
+            <div id="sync-options" class="space-y-3">
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-[11px] font-semibold uppercase text-stone-500 mb-1">Max Items</label>
+                        <select id="sync-limit" class="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm">
+                            <option value="200">200 newest</option>
+                            <option value="300" selected>300 newest</option>
+                            <option value="500">500 newest</option>
+                            <option value="1000">1,000 newest</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-semibold uppercase text-stone-500 mb-1">Modified Since</label>
+                        <input id="sync-since" type="date" value="2026-06-01" class="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm">
+                    </div>
+                </div>
+                <label class="flex items-center gap-2 text-xs text-stone-700 cursor-pointer">
+                    <input id="sync-in-stock" type="checkbox" checked class="rounded border-stone-300 text-gold-600">
+                    In-Stock items only (inventory &gt; 0)
+                </label>
+            </div>
+
+            <!-- Live Progress Area -->
+            <div id="sync-progress-wrap" class="hidden space-y-2.5 pt-2">
+                <div class="flex items-center justify-between text-xs font-semibold">
+                    <span id="sync-status-label" class="text-stone-800">Connecting to BC...</span>
+                    <span id="sync-pct-label" class="font-mono text-gold-700">0%</span>
+                </div>
+                <div class="w-full h-2.5 bg-stone-100 rounded-full overflow-hidden border border-stone-200">
+                    <div id="sync-progress-bar" class="h-full bg-gold-600 transition-all duration-300 rounded-full" style="width: 0%"></div>
+                </div>
+                <div id="sync-log" class="max-h-36 overflow-y-auto rounded-lg bg-stone-50 border border-stone-200 p-2.5 text-[11px] font-mono text-stone-600 space-y-1"></div>
+            </div>
+        </div>
+
+        <div class="px-6 py-4 bg-stone-50 border-t border-stone-200 flex items-center justify-end gap-2">
+            <button type="button" id="sync-cancel-btn" onclick="cancelOrCloseSync()"
+                    class="px-4 py-2 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-sm font-medium text-stone-700">
+                Close
+            </button>
+            <button type="button" id="sync-start-btn" onclick="startChunkedSync()"
+                    class="px-4 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-sm font-medium shadow-sm transition">
+                Start Sync
+            </button>
+            <button type="button" id="sync-done-btn" onclick="window.location.reload()"
+                    class="hidden px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium shadow-sm transition">
+                Done &amp; Refresh
+            </button>
+        </div>
+    </div>
+</div>
+@endif
+
 <!-- Toast -->
 <div id="catalog-toast" class="hidden fixed bottom-5 right-5 z-50 max-w-md rounded-xl px-4 py-3 text-sm font-medium border shadow-lg"></div>
 
@@ -310,31 +377,130 @@
         setTimeout(() => box.classList.add('hidden'), 4000);
     }
 
-    async function syncCatalog() {
-        const btn = document.getElementById('sync-catalog-btn');
-        if (btn) {
-            btn.disabled = true;
-            btn.textContent = 'Syncing from BC...';
+    let syncRunning = false;
+    let syncCancelled = false;
+
+    function openSyncModal() {
+        document.getElementById('sync-progress-wrap').classList.add('hidden');
+        document.getElementById('sync-log').innerHTML = '';
+        document.getElementById('sync-progress-bar').style.width = '0%';
+        document.getElementById('sync-pct-label').textContent = '0%';
+        document.getElementById('sync-start-btn').classList.remove('hidden');
+        document.getElementById('sync-done-btn').classList.add('hidden');
+        document.getElementById('sync-cancel-btn').textContent = 'Close';
+        setSyncInputsDisabled(false);
+        document.body.style.overflow = 'hidden';
+        document.getElementById('sync-modal').classList.remove('hidden');
+    }
+
+    function closeSyncModal() {
+        if (syncRunning) return;
+        document.getElementById('sync-modal').classList.add('hidden');
+        document.body.style.overflow = '';
+    }
+
+    function cancelOrCloseSync() {
+        if (syncRunning) {
+            syncCancelled = true;
+            appendSyncLog('Stopping after current batch...', 'text-amber-700');
+            return;
         }
+        closeSyncModal();
+    }
+
+    function setSyncInputsDisabled(disabled) {
+        ['sync-limit', 'sync-since', 'sync-in-stock', 'sync-start-btn'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.disabled = disabled;
+        });
+    }
+
+    function appendSyncLog(text, colorClass = 'text-stone-600') {
+        const log = document.getElementById('sync-log');
+        const line = document.createElement('div');
+        line.className = colorClass;
+        line.textContent = text;
+        log.appendChild(line);
+        log.scrollTop = log.scrollHeight;
+    }
+
+    async function startChunkedSync() {
+        const targetLimit = Number(document.getElementById('sync-limit').value || 300);
+        const since = document.getElementById('sync-since').value || null;
+        const inStock = document.getElementById('sync-in-stock').checked;
+        const chunkSize = 100;
+
+        syncRunning = true;
+        syncCancelled = false;
+        setSyncInputsDisabled(true);
+        document.getElementById('sync-start-btn').classList.add('hidden');
+        document.getElementById('sync-done-btn').classList.add('hidden');
+        document.getElementById('sync-cancel-btn').textContent = 'Stop';
+        document.getElementById('sync-progress-wrap').classList.remove('hidden');
+        document.getElementById('sync-log').innerHTML = '';
+
+        let syncedTotal = 0;
+        let skip = 0;
+        let batchNo = 0;
+        let totalInvalidated = 0;
+        const startedAt = Date.now();
+
+        appendSyncLog(`Starting sync (up to ${targetLimit} items${inStock ? ', in-stock' : ''}${since ? ', since ' + since : ''})...`);
+
         try {
-            const res = await fetch(ROUTES.syncCatalog, {
-                method: 'POST',
-                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': CSRF },
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                showToast(data.message || 'Sync failed.', 'error');
-                return;
+            while (syncedTotal < targetLimit && !syncCancelled) {
+                batchNo++;
+                const take = Math.min(chunkSize, targetLimit - syncedTotal);
+                document.getElementById('sync-status-label').textContent = `Fetching batch ${batchNo} (${syncedTotal} / ${targetLimit})...`;
+
+                const res = await fetch(ROUTES.syncCatalog, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': CSRF,
+                    },
+                    body: JSON.stringify({ skip, chunk_size: take, in_stock: inStock, since }),
+                });
+                const data = await res.json();
+
+                if (!res.ok) {
+                    throw new Error(data.message || `HTTP ${res.status}`);
+                }
+
+                syncedTotal += Number(data.count || 0);
+                totalInvalidated += Number(data.invalidated_photos || 0);
+                const pct = Math.min(100, Math.round((syncedTotal / targetLimit) * 100));
+                document.getElementById('sync-progress-bar').style.width = `${pct}%`;
+                document.getElementById('sync-pct-label').textContent = `${pct}%`;
+
+                appendSyncLog(`Batch ${batchNo}: +${data.count} items in ${data.duration}s (Total: ${syncedTotal})`);
+
+                if (!data.has_more || data.count === 0) {
+                    break;
+                }
+                skip += take;
             }
-            showToast(data.message, 'success');
-            setTimeout(() => window.location.reload(), 900);
-        } catch (e) {
-            showToast('Network error syncing catalog.', 'error');
+
+            const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+            document.getElementById('sync-progress-bar').style.width = '100%';
+            document.getElementById('sync-pct-label').textContent = '100%';
+            document.getElementById('sync-status-label').textContent = syncCancelled
+                ? `Stopped — synced ${syncedTotal} items`
+                : `Completed — synced ${syncedTotal} items in ${elapsed}s`;
+            appendSyncLog(
+                `Done! ${syncedTotal} items synced in ${elapsed}s` + (totalInvalidated > 0 ? ` (${totalInvalidated} updated photos queued)` : ''),
+                'text-emerald-700 font-semibold'
+            );
+            document.getElementById('sync-done-btn').classList.remove('hidden');
+        } catch (err) {
+            document.getElementById('sync-status-label').textContent = 'Sync failed';
+            appendSyncLog(`Error: ${err.message}`, 'text-rose-600 font-semibold');
+            document.getElementById('sync-start-btn').classList.remove('hidden');
         } finally {
-            if (btn) {
-                btn.disabled = false;
-                btn.textContent = 'Sync Catalog from BC';
-            }
+            syncRunning = false;
+            setSyncInputsDisabled(false);
+            document.getElementById('sync-cancel-btn').textContent = 'Close';
         }
     }
 

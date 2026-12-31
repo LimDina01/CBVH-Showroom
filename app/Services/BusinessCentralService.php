@@ -314,12 +314,12 @@ class BusinessCentralService
     /**
      * Sync priced FIN jewelry items from BC workflowItems into local catalog_items table.
      */
-    public function syncCatalogItems(int $limit = 300, bool $inStockOnly = false, ?string $since = null): array
+    /**
+     * Sync a single chunk of priced FIN jewelry items from BC workflowItems (used by live progress modal).
+     */
+    public function syncCatalogChunk(int $skip = 0, int $chunkSize = 100, bool $inStockOnly = false, ?string $since = null): array
     {
         $start = microtime(true);
-        $synced = 0;
-        $batchSize = min(150, $limit);
-        $skip = 0;
         $select = 'id,number,description,baseUnitOfMeasure,unitPrice,itemCategoryCode,inventory,assemblyBom,lastDatetimeModified,blocked';
 
         $clauses = [
@@ -336,68 +336,91 @@ class BusinessCentralService
 
         $filter = rawurlencode(implode(' and ', $clauses));
         $orderby = rawurlencode('lastDatetimeModified desc');
+        $url = "{$this->baseUrl}/workflowItems?\$filter={$filter}&\$orderby={$orderby}&\$select={$select}&\$top={$chunkSize}&\$skip={$skip}";
+
+        $res = $this->client()->get($url);
+        if (!$res->successful()) {
+            Log::warning('[BC syncCatalogChunk] Failed', ['status' => $res->status(), 'body' => $res->body()]);
+            throw new RuntimeException('Unable to sync catalog from Business Central (HTTP ' . $res->status() . ').');
+        }
+
+        $rows = $res->json('value', []);
+        if (empty($rows)) {
+            return [
+                'count' => 0,
+                'has_more' => false,
+                'invalidated_photos' => 0,
+                'duration' => round(microtime(true) - $start, 2),
+            ];
+        }
+
         $existingModified = CatalogItem::pluck('bc_modified_at', 'item_no')->all();
+        $now = now();
+        $upsert = [];
+        $invalidated = 0;
+
+        foreach ($rows as $row) {
+            $no = trim((string) ($row['number'] ?? ''));
+            if ($no === '') {
+                continue;
+            }
+            $desc = trim((string) ($row['description'] ?? ''));
+            $bcModified = trim((string) ($row['lastDatetimeModified'] ?? '')) ?: null;
+
+            $prevModified = $existingModified[$no] ?? null;
+            if ($prevModified !== null && $bcModified !== null && $bcModified !== $prevModified) {
+                $safe = preg_replace('/[^A-Za-z0-9_\-]/', '_', $no);
+                @unlink(public_path("item-pictures/{$safe}.jpg"));
+                @unlink(public_path("item-pictures/{$safe}.missing"));
+                $invalidated++;
+            }
+
+            $upsert[] = [
+                'item_no' => $no,
+                'bc_id' => trim((string) ($row['id'] ?? '')) ?: null,
+                'description' => $desc ?: $no,
+                'jewelry_type' => CatalogItem::inferJewelryType($no, $desc),
+                'item_category' => trim((string) ($row['itemCategoryCode'] ?? 'FIN')) ?: 'FIN',
+                'unit_of_measure' => trim((string) ($row['baseUnitOfMeasure'] ?? 'PCS')) ?: 'PCS',
+                'unit_price' => (float) ($row['unitPrice'] ?? 0),
+                'inventory' => (float) ($row['inventory'] ?? 0),
+                'has_assembly_bom' => (bool) ($row['assemblyBom'] ?? false),
+                'bc_modified_at' => $bcModified,
+                'synced_at' => $now,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+        }
+
+        if (!empty($upsert)) {
+            CatalogItem::upsert(
+                $upsert,
+                ['item_no'],
+                ['bc_id', 'description', 'jewelry_type', 'item_category', 'unit_of_measure', 'unit_price', 'inventory', 'has_assembly_bom', 'bc_modified_at', 'synced_at', 'updated_at']
+            );
+        }
+
+        return [
+            'count' => count($upsert),
+            'has_more' => count($rows) === $chunkSize,
+            'invalidated_photos' => $invalidated,
+            'duration' => round(microtime(true) - $start, 2),
+        ];
+    }
+
+    public function syncCatalogItems(int $limit = 300, bool $inStockOnly = false, ?string $since = null): array
+    {
+        $start = microtime(true);
+        $synced = 0;
+        $batchSize = min(150, $limit);
+        $skip = 0;
 
         while ($synced < $limit) {
             $take = min($batchSize, $limit - $synced);
-            $url = "{$this->baseUrl}/workflowItems?\$filter={$filter}&\$orderby={$orderby}&\$select={$select}&\$top={$take}&\$skip={$skip}";
+            $chunk = $this->syncCatalogChunk($skip, $take, $inStockOnly, $since);
+            $synced += $chunk['count'];
 
-            $res = $this->client()->get($url);
-            if (!$res->successful()) {
-                Log::warning('[BC syncCatalogItems] Failed', ['status' => $res->status(), 'body' => $res->body()]);
-                throw new RuntimeException('Unable to sync catalog from Business Central (HTTP ' . $res->status() . ').');
-            }
-
-            $rows = $res->json('value', []);
-            if (empty($rows)) {
-                break;
-            }
-
-            $now = now();
-            $upsert = [];
-            foreach ($rows as $row) {
-                $no = trim((string) ($row['number'] ?? ''));
-                if ($no === '') {
-                    continue;
-                }
-                $desc = trim((string) ($row['description'] ?? ''));
-                $bcModified = trim((string) ($row['lastDatetimeModified'] ?? '')) ?: null;
-
-                // Invalidate cached photo if BC item was modified since last sync
-                $prevModified = $existingModified[$no] ?? null;
-                if ($prevModified !== null && $bcModified !== null && $bcModified !== $prevModified) {
-                    $safe = preg_replace('/[^A-Za-z0-9_\-]/', '_', $no);
-                    @unlink(public_path("item-pictures/{$safe}.jpg"));
-                    @unlink(public_path("item-pictures/{$safe}.missing"));
-                }
-
-                $upsert[] = [
-                    'item_no' => $no,
-                    'bc_id' => trim((string) ($row['id'] ?? '')) ?: null,
-                    'description' => $desc ?: $no,
-                    'jewelry_type' => CatalogItem::inferJewelryType($no, $desc),
-                    'item_category' => trim((string) ($row['itemCategoryCode'] ?? 'FIN')) ?: 'FIN',
-                    'unit_of_measure' => trim((string) ($row['baseUnitOfMeasure'] ?? 'PCS')) ?: 'PCS',
-                    'unit_price' => (float) ($row['unitPrice'] ?? 0),
-                    'inventory' => (float) ($row['inventory'] ?? 0),
-                    'has_assembly_bom' => (bool) ($row['assemblyBom'] ?? false),
-                    'bc_modified_at' => $bcModified,
-                    'synced_at' => $now,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ];
-            }
-
-            if (!empty($upsert)) {
-                CatalogItem::upsert(
-                    $upsert,
-                    ['item_no'],
-                    ['bc_id', 'description', 'jewelry_type', 'item_category', 'unit_of_measure', 'unit_price', 'inventory', 'has_assembly_bom', 'bc_modified_at', 'synced_at', 'updated_at']
-                );
-                $synced += count($upsert);
-            }
-
-            if (count($rows) < $take) {
+            if (!$chunk['has_more'] || $chunk['count'] === 0) {
                 break;
             }
 

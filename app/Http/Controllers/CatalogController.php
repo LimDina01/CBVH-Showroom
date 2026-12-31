@@ -95,13 +95,19 @@ class CatalogController extends Controller
 
     public function sync(Request $request): JsonResponse
     {
-        $limit = min(600, max(50, (int) $request->input('limit', 300)));
+        $skip = max(0, (int) $request->input('skip', 0));
+        $chunkSize = min(150, max(20, (int) $request->input('chunk_size', 100)));
+        $inStock = $request->boolean('in_stock', false);
+        $since = $request->input('since') ? trim((string) $request->input('since')) : null;
 
         try {
-            $result = $this->bc->syncCatalogItems($limit);
+            $chunk = $this->bc->syncCatalogChunk($skip, $chunkSize, $inStock, $since);
             return response()->json([
-                'message' => "Synced {$result['count']} showroom items from BC in {$result['duration']}s.",
-                'result' => $result,
+                'count' => $chunk['count'],
+                'has_more' => $chunk['has_more'],
+                'invalidated_photos' => $chunk['invalidated_photos'],
+                'duration' => $chunk['duration'],
+                'total_in_db' => CatalogItem::where('unit_price', '>', 0)->count(),
             ]);
         } catch (Throwable $e) {
             return response()->json(['message' => $e->getMessage()], 502);
